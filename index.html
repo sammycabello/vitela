@@ -12,9 +12,12 @@
   </head>
   <body class="app">
     <div class="app-main">
-      <div class="canvas-container">
+      <div class="canvas-container" id="canvasDropZone">
         <div class="canvas-stage">
           <canvas id="previewCanvas" class="preview-canvas" width="1920" height="1080"></canvas>
+          <div id="canvasEmptyHint" class="canvas-empty-hint" aria-hidden="true">
+            <span>drop images or click load</span>
+          </div>
           <div class="canvas-meta"><span id="canvasSizeLabel"></span></div>
         </div>
       </div>
@@ -35,50 +38,74 @@
         </section>
 
         <section class="glyph-collection">
+          <div class="glyph-collection-label">canvas</div>
+          <div class="gui-folder-body">
+            <label class="gui-row">
+              <span class="gui-row-label">format</span>
+              <select id="canvasPreset" class="scanner-select">
+                <option value="16:9" selected>16:9 · 1920×1080</option>
+                <option value="9:16">9:16 · 1080×1920 (ig story)</option>
+                <option value="4:5">4:5 · 1080×1350 (ig portrait)</option>
+                <option value="1:1">1:1 · 1080×1080 (square)</option>
+              </select>
+            </label>
+            <label class="gui-row">
+              <span class="gui-row-label">image fit</span>
+              <select id="imageFit" class="scanner-select">
+                <option value="cover" selected>cover</option>
+                <option value="contain">contain</option>
+                <option value="stretch">stretch</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <section class="glyph-collection">
           <div class="glyph-collection-label">settings</div>
           <div class="settings-context" id="settingsContext">
             <span id="settingsContextLabel">global</span>
             <button type="button" id="resetLayerOverridesBtn" class="btn btn-ghost btn-compact settings-reset" hidden>reset overrides</button>
           </div>
           <div class="gui-folder-body">
-            <label class="gui-row"><span class="gui-row-label">top blur</span><input id="baseBlur" type="range" min="0" max="2" step="0.05" value="0.35" /><output id="baseBlurOut" class="gui-value">0.35</output></label>
-            <label class="gui-row"><span class="gui-row-label">veil</span><input id="veilStep" type="range" min="0" max="0.18" step="0.001" value="0" /><output id="veilStepOut" class="gui-value">0.000</output></label>
-            <label class="gui-row"><span class="gui-row-label">paper warmth</span><input id="paperWarmthStep" type="range" min="0" max="0.05" step="0.001" value="0.049" /><output id="paperWarmthStepOut" class="gui-value">0.049</output></label>
-            <label class="gui-row"><span class="gui-row-label">layer blur</span><input id="blurStep" type="range" min="0" max="8" step="0.1" value="1.5" /><output id="blurStepOut" class="gui-value">1.5</output></label>
-            <label class="gui-row"><span class="gui-row-label">paper translucency</span><input id="paperTranslucency" type="range" min="0" max="1" step="0.01" value="0.76" /><output id="paperTranslucencyOut" class="gui-value">0.76</output></label>
-            <label class="gui-row"><span class="gui-row-label">color guard</span><input id="colorTolerance" type="range" min="0.02" max="0.2" step="0.01" value="0.09" /><output id="colorToleranceOut" class="gui-value">0.09</output></label>
-            <label class="gui-row"><span class="gui-row-label">ink</span><input id="inkStrength" type="range" min="0.2" max="1.6" step="0.01" value="1.05" /><output id="inkStrengthOut" class="gui-value">1.05</output></label>
-            <label class="gui-row"><span class="gui-row-label">grain</span><input id="grainAmount" type="range" min="0" max="0.4" step="0.005" value="0.075" /><output id="grainAmountOut" class="gui-value">0.075</output></label>
-            <label class="gui-row">
+            <label class="gui-row" data-setting="baseBlur"><span class="gui-row-label">top blur</span><input id="baseBlur" type="range" min="0" max="2" step="0.05" value="0.35" /><output id="baseBlurOut" class="gui-value">0.35</output></label>
+            <label class="gui-row" data-setting="veilStep"><span class="gui-row-label">veil</span><input id="veilStep" type="range" min="0" max="0.18" step="0.001" value="0" /><output id="veilStepOut" class="gui-value">0.000</output></label>
+            <label class="gui-row" data-setting="paperWarmthStep"><span class="gui-row-label">paper warmth</span><input id="paperWarmthStep" type="range" min="0" max="0.05" step="0.001" value="0.049" /><output id="paperWarmthStepOut" class="gui-value">0.049</output></label>
+            <label class="gui-row" data-setting="blurStep"><span class="gui-row-label">layer blur</span><input id="blurStep" type="range" min="0" max="8" step="0.1" value="1.5" /><output id="blurStepOut" class="gui-value">1.5</output></label>
+            <label class="gui-row" data-setting="paperTranslucency"><span class="gui-row-label">paper translucency</span><input id="paperTranslucency" type="range" min="0" max="1" step="0.01" value="0.76" /><output id="paperTranslucencyOut" class="gui-value">0.76</output></label>
+            <label class="gui-row" data-setting="colorTolerance"><span class="gui-row-label">color guard</span><input id="colorTolerance" type="range" min="0.02" max="0.2" step="0.01" value="0.09" /><output id="colorToleranceOut" class="gui-value">0.09</output></label>
+            <label class="gui-row" data-setting="inkStrength"><span class="gui-row-label">ink</span><input id="inkStrength" type="range" min="0.2" max="1.6" step="0.01" value="1.05" /><output id="inkStrengthOut" class="gui-value">1.05</output></label>
+            <label class="gui-row" data-setting="inkBleed"><span class="gui-row-label">ink bleed</span><input id="inkBleed" type="range" min="0" max="1" step="0.01" value="0.22" /><output id="inkBleedOut" class="gui-value">0.22</output></label>
+            <label class="gui-row" data-setting="grainAmount"><span class="gui-row-label">grain</span><input id="grainAmount" type="range" min="0" max="0.4" step="0.005" value="0.075" /><output id="grainAmountOut" class="gui-value">0.075</output></label>
+            <label class="gui-row" data-setting="scannerBgMode">
               <span class="gui-row-label">scanner bed</span>
               <select id="scannerBgMode" class="scanner-select">
                 <option value="white" selected>white</option>
                 <option value="black">black</option>
               </select>
             </label>
-            <label class="gui-row"><span class="gui-row-label">bed intensity</span><input id="scannerBgIntensity" type="range" min="0" max="1" step="0.01" value="0.696" /><output id="scannerBgIntensityOut" class="gui-value">248</output></label>
-            <label class="gui-row gui-row--dual">
+            <label class="gui-row" data-setting="scannerBgIntensity"><span class="gui-row-label">bed intensity</span><input id="scannerBgIntensity" type="range" min="0" max="1" step="0.01" value="0.696" /><output id="scannerBgIntensityOut" class="gui-value">248</output></label>
+            <label class="gui-row gui-row--dual" data-setting="stackOffsetY">
               <span class="gui-row-label">stack offset Y</span>
               <div class="gui-row-controls">
                 <input id="stackOffsetY" type="range" min="-40" max="40" step="0.1" value="0.5" />
                 <input id="stackOffsetYNum" type="number" class="gui-num" min="-40" max="40" step="0.1" value="0.5" />
               </div>
             </label>
-            <label class="gui-row gui-row--dual">
+            <label class="gui-row gui-row--dual" data-setting="stackOffsetZ">
               <span class="gui-row-label">stack offset Z</span>
               <div class="gui-row-controls">
                 <input id="stackOffsetZ" type="range" min="-0.02" max="0.02" step="0.0001" value="0.0004" />
                 <input id="stackOffsetZNum" type="number" class="gui-num" min="-0.02" max="0.02" step="0.0001" value="0.0004" />
               </div>
             </label>
-            <label class="gui-row gui-row--dual">
+            <label class="gui-row gui-row--dual" data-setting="stackRotation">
               <span class="gui-row-label">stack rotation</span>
               <div class="gui-row-controls">
                 <input id="stackRotation" type="range" min="-1.5" max="1.5" step="0.01" value="0.42" />
                 <input id="stackRotationNum" type="number" class="gui-num" min="-1.5" max="1.5" step="0.01" value="0.42" />
               </div>
             </label>
-            <label class="gui-row gui-row--dual">
+            <label class="gui-row gui-row--dual" data-setting="stackRotationZoom">
               <span class="gui-row-label">rotation zoom</span>
               <div class="gui-row-controls">
                 <input id="stackRotationZoom" type="range" min="0" max="0.03" step="0.0005" value="0.0055" />

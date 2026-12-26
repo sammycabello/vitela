@@ -4,12 +4,12 @@ vitela is a small browser-based image tool that turns layered images into a soft
 
 ## What it does
 
-- Load one or more images
-- Preview them on a canvas
-- Adjust blur, grain, ink, and paper settings
-- Reorder layers
-- Save and load presets
-- Export the final result as a PNG
+- Load one or more images (or drag and drop directly onto the canvas)
+- Switch canvas presets (`16:9`, `9:16` Instagram Stories, `4:5` Instagram Portrait, `1:1` Square) and image fit (`cover`, `contain`, `stretch`)
+- Adjust blur, grain, organic per-layer ink bleed, warmth, and paper settings globally or per layer
+- Reorder, toggle, or remove individual layers
+- Save, load, export, and import presets
+- Export the final composite or layer-by-layer sequence as PNG
 
 ## How to use
 
