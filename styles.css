@@ -63,7 +63,7 @@ body.app {
 }
 
 .canvas-container.is-drag-over::after {
-  content: "drop images to add layers";
+  content: "drop media to add layers";
   position: absolute;
   inset: 12px;
   display: flex;
@@ -262,6 +262,23 @@ body.app {
 
 .gui-row--dual input[type="range"] {
   margin: 0;
+}
+
+.gui-dim-controls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+}
+
+.gui-dim-num {
+  text-align: center;
+}
+
+.gui-dim-sep {
+  font-size: 10px;
+  color: var(--text-dim);
 }
 
 .gui-num {
@@ -628,6 +645,53 @@ body.app {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.video-transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  max-width: 520px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+
+.video-transport[hidden] {
+  display: none;
+}
+
+.video-play-btn {
+  min-width: 48px;
+}
+
+.video-scrubber {
+  flex: 1;
+  min-width: 80px;
+  height: 2px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.video-time {
+  font-size: 10px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.video-target-label {
+  font-size: 9px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 110px;
+}
+
+.layer-live-dot {
+  color: var(--render);
 }
 
 .mono-out {

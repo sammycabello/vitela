@@ -16,7 +16,7 @@
         <div class="canvas-stage">
           <canvas id="previewCanvas" class="preview-canvas" width="1920" height="1080"></canvas>
           <div id="canvasEmptyHint" class="canvas-empty-hint" aria-hidden="true">
-            <span>drop images or click load</span>
+            <span>drop images or videos</span>
           </div>
           <div class="canvas-meta"><span id="canvasSizeLabel"></span></div>
         </div>
@@ -30,9 +30,10 @@
           <div class="gui-actions">
             <label class="file-input gui-file">
               <span>load</span>
-              <input id="fileInput" type="file" accept="image/*" multiple />
+              <input id="fileInput" type="file" accept="image/*,video/*" multiple />
             </label>
             <button type="button" id="exportBtn" class="btn btn-primary">png</button>
+            <button type="button" id="exportVideoBtn" class="btn btn-primary" hidden>video</button>
             <button type="button" id="clearBtn" class="btn btn-ghost">clear</button>
           </div>
         </section>
@@ -41,14 +42,23 @@
           <div class="glyph-collection-label">canvas</div>
           <div class="gui-folder-body">
             <label class="gui-row">
-              <span class="gui-row-label">format</span>
+              <span class="gui-row-label">bed format</span>
               <select id="canvasPreset" class="scanner-select">
                 <option value="16:9" selected>16:9 · 1920×1080</option>
                 <option value="9:16">9:16 · 1080×1920 (ig story)</option>
                 <option value="4:5">4:5 · 1080×1350 (ig portrait)</option>
                 <option value="1:1">1:1 · 1080×1080 (square)</option>
+                <option value="custom">custom</option>
               </select>
             </label>
+            <div class="gui-row">
+              <span class="gui-row-label">bed size (px)</span>
+              <div class="gui-dim-controls">
+                <input id="bedWidth" type="number" class="gui-num gui-dim-num" min="256" max="4096" step="10" value="1920" aria-label="bed width" />
+                <span class="gui-dim-sep">×</span>
+                <input id="bedHeight" type="number" class="gui-num gui-dim-num" min="256" max="4096" step="10" value="1080" aria-label="bed height" />
+              </div>
+            </div>
             <label class="gui-row">
               <span class="gui-row-label">image fit</span>
               <select id="imageFit" class="scanner-select">
@@ -67,6 +77,13 @@
             <button type="button" id="resetLayerOverridesBtn" class="btn btn-ghost btn-compact settings-reset" hidden>reset overrides</button>
           </div>
           <div class="gui-folder-body">
+            <label class="gui-row gui-row--dual" data-setting="imageScale">
+              <span class="gui-row-label">image scale</span>
+              <div class="gui-row-controls">
+                <input id="imageScale" type="range" min="0.1" max="2.5" step="0.01" value="1" />
+                <input id="imageScaleNum" type="number" class="gui-num" min="0.1" max="2.5" step="0.01" value="1.00" />
+              </div>
+            </label>
             <label class="gui-row" data-setting="baseBlur"><span class="gui-row-label">top blur</span><input id="baseBlur" type="range" min="0" max="2" step="0.05" value="0.35" /><output id="baseBlurOut" class="gui-value">0.35</output></label>
             <label class="gui-row" data-setting="veilStep"><span class="gui-row-label">veil</span><input id="veilStep" type="range" min="0" max="0.18" step="0.001" value="0" /><output id="veilStepOut" class="gui-value">0.000</output></label>
             <label class="gui-row" data-setting="paperWarmthStep"><span class="gui-row-label">paper warmth</span><input id="paperWarmthStep" type="range" min="0" max="0.05" step="0.001" value="0.049" /><output id="paperWarmthStepOut" class="gui-value">0.049</output></label>
@@ -142,10 +159,18 @@
     <footer class="render-dock" aria-label="render">
       <div class="render-dock-inner">
         <button type="button" id="renderSequenceBtn" class="btn btn-render">sequence</button>
+        <button type="button" id="cancelRenderBtn" class="btn btn-ghost btn-compact" hidden>cancel</button>
+        <div id="videoTransport" class="video-transport" hidden>
+          <button type="button" id="videoPlayPauseBtn" class="btn btn-compact video-play-btn">pause</button>
+          <input id="videoScrubber" class="video-scrubber" type="range" min="0" max="1" step="0.01" value="0" aria-label="video frame" />
+          <span id="videoTimeLabel" class="video-time mono-out">0:00 / 0:00</span>
+          <span id="videoTargetLabel" class="video-target-label"></span>
+        </div>
         <span id="renderStatus" class="render-status mono-out" role="status"></span>
       </div>
     </footer>
 
+    <script src="./webgl-renderer.js"></script>
     <script src="./script.js"></script>
   </body>
 </html>

@@ -2,10 +2,11 @@ const canvas = document.getElementById("previewCanvas");
 const canvasSizeLabel = document.getElementById("canvasSizeLabel");
 const canvasDropZone = document.getElementById("canvasDropZone");
 const canvasEmptyHint = document.getElementById("canvasEmptyHint");
-const ctx = canvas.getContext("2d");
 const fileInput = document.getElementById("fileInput");
 const exportBtn = document.getElementById("exportBtn");
+const exportVideoBtn = document.getElementById("exportVideoBtn");
 const renderSequenceBtn = document.getElementById("renderSequenceBtn");
+const cancelRenderBtn = document.getElementById("cancelRenderBtn");
 const clearBtn = document.getElementById("clearBtn");
 const renderStatus = document.getElementById("renderStatus");
 const layersList = document.getElementById("layersList");
@@ -19,10 +20,19 @@ const importPresetsInput = document.getElementById("importPresetsInput");
 const settingsContext = document.getElementById("settingsContext");
 const settingsContextLabel = document.getElementById("settingsContextLabel");
 const resetLayerOverridesBtn = document.getElementById("resetLayerOverridesBtn");
+const videoTransport = document.getElementById("videoTransport");
+const videoPlayPauseBtn = document.getElementById("videoPlayPauseBtn");
+const videoScrubber = document.getElementById("videoScrubber");
+const videoTimeLabel = document.getElementById("videoTimeLabel");
+const videoTargetLabel = document.getElementById("videoTargetLabel");
 
 const controls = {
   canvasPreset: document.getElementById("canvasPreset"),
+  bedWidth: document.getElementById("bedWidth"),
+  bedHeight: document.getElementById("bedHeight"),
   imageFit: document.getElementById("imageFit"),
+  imageScale: document.getElementById("imageScale"),
+  imageScaleNum: document.getElementById("imageScaleNum"),
   baseBlur: document.getElementById("baseBlur"),
   veilStep: document.getElementById("veilStep"),
   paperWarmthStep: document.getElementById("paperWarmthStep"),
@@ -60,6 +70,8 @@ const CANVAS_PRESETS = {
   "4:5": { width: 1080, height: 1350, label: "4:5 · ig portrait" },
   "1:1": { width: 1080, height: 1080, label: "1:1 · square" },
 };
+const BED_DIM_MIN = 256;
+const BED_DIM_MAX = 4096;
 const VALID_IMAGE_FITS = new Set(["cover", "contain", "stretch"]);
 
 let layers = [];
@@ -69,6 +81,7 @@ let cachedGlobalSettings = null;
 let renderFrameId = 0;
 
 const LAYER_OVERRIDE_KEYS = new Set([
+  "imageScale",
   "baseBlur",
   "veilStep",
   "paperWarmthStep",
@@ -82,20 +95,26 @@ const LAYER_OVERRIDE_KEYS = new Set([
 const parseSlideOrder = (n) =>
   n.match(/(\d+)(?!.*\d)/) ? Number(n.match(/(\d+)(?!.*\d)/)[1]) : Number.MAX_SAFE_INTEGER;
 
-const baseWorkCanvas = document.createElement("canvas");
-const baseWorkCtx = baseWorkCanvas.getContext("2d", { willReadFrequently: true });
-const inkMaskCanvas = document.createElement("canvas");
-const inkMaskCtx = inkMaskCanvas.getContext("2d", { willReadFrequently: true });
-const bleedWorkCanvas = document.createElement("canvas");
-const bleedWorkCtx = bleedWorkCanvas.getContext("2d", { willReadFrequently: true });
+let glRenderer = null;
 
 let dragIndex = -1;
 let isRenderingSequence = false;
+let cancelExportRequested = false;
+let activeRecorderStop = null;
+let videoUserPaused = false;
+let isScrubbingVideo = false;
+let activeLiveVideoLayer = null;
+let videoLoopHandle = 0;
+let videoLoopUsesRvfc = false;
+const MAX_VIDEO_EXPORT_SECONDS = 25;
 const PRESETS_STORAGE_KEY = "vellum-presets-v1";
 const DEFAULT_PRESET_NAME = "default";
 const SETTINGS_DEFAULTS = {
   canvasPreset: "16:9",
+  bedWidth: 1920,
+  bedHeight: 1080,
   imageFit: "cover",
+  imageScale: 1,
   baseBlur: 0.35,
   veilStep: 0,
   paperWarmthStep: 0.049,
@@ -202,21 +221,40 @@ function isProtectedPreset(name) {
 }
 
 function resolveCanvasPreset(key) {
+  if (key === "custom") return "custom";
   return CANVAS_PRESETS[key] ? key : SETTINGS_DEFAULTS.canvasPreset;
+}
+
+function clampBedDim(value, fallback) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(BED_DIM_MAX, Math.max(BED_DIM_MIN, n));
 }
 
 function resolveImageFit(value) {
   return VALID_IMAGE_FITS.has(value) ? value : SETTINGS_DEFAULTS.imageFit;
 }
 
-function applyCanvasPresetDimensions(presetKey) {
-  const key = resolveCanvasPreset(presetKey);
-  const spec = CANVAS_PRESETS[key];
-  if (canvas.width !== spec.width || canvas.height !== spec.height) {
-    canvas.width = spec.width;
-    canvas.height = spec.height;
+function applyBedDimensions(width, height) {
+  const w = clampBedDim(width, SETTINGS_DEFAULTS.bedWidth);
+  const h = clampBedDim(height, SETTINGS_DEFAULTS.bedHeight);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
   }
+  controls.bedWidth.value = String(w);
+  controls.bedHeight.value = String(h);
   updateCanvasSizeLabel();
+}
+
+function applyCanvasPresetDimensions(presetKey, customWidth, customHeight) {
+  const key = resolveCanvasPreset(presetKey);
+  if (key === "custom") {
+    applyBedDimensions(customWidth ?? controls.bedWidth.value, customHeight ?? controls.bedHeight.value);
+    return;
+  }
+  const spec = CANVAS_PRESETS[key];
+  applyBedDimensions(spec.width, spec.height);
 }
 
 function legacyIntensityFromPaperWhite(settings) {
@@ -248,7 +286,10 @@ function formatScannerBedLabel(scannerBg) {
 function currentSettings() {
   return {
     canvasPreset: resolveCanvasPreset(controls.canvasPreset.value),
+    bedWidth: clampBedDim(controls.bedWidth.value, canvas.width),
+    bedHeight: clampBedDim(controls.bedHeight.value, canvas.height),
     imageFit: resolveImageFit(controls.imageFit.value),
+    imageScale: Number(controls.imageScale.value),
     baseBlur: Number(controls.baseBlur.value),
     veilStep: Number(controls.veilStep.value),
     paperWarmthStep: Number(controls.paperWarmthStep.value),
@@ -314,7 +355,12 @@ function syncSettingsRowIndicators() {
 function syncControlsToSelection() {
   const globals = globalSettingsSnapshot();
   for (const key of LAYER_OVERRIDE_KEYS) {
-    controls[key].value = String(effectiveControlValue(key, globals));
+    const val = effectiveControlValue(key, globals);
+    if (key === "imageScale") {
+      setRangeNumberPair(controls.imageScale, controls.imageScaleNum, val, (v) => v.toFixed(2));
+    } else {
+      controls[key].value = String(val);
+    }
   }
   updateSettingsContextUi();
 }
@@ -347,6 +393,7 @@ function selectLayer(index) {
   selectedLayerIndex = index;
   syncControlsToSelection();
   updateLayersUi();
+  updateVideoTransportUi();
   scheduleRender();
 }
 
@@ -359,6 +406,7 @@ function deselectLayer() {
   cachedGlobalSettings = null;
   updateSettingsContextUi();
   updateLayersUi();
+  updateVideoTransportUi();
   scheduleRender();
 }
 
@@ -430,7 +478,19 @@ function saveStoredPresets(presets) {
 
 function sanitizeSettings(settings) {
   if (!settings || typeof settings !== "object") return null;
+  const presetKey = resolveCanvasPreset(settings.canvasPreset);
+  const presetSpec = CANVAS_PRESETS[presetKey] || {
+    width: SETTINGS_DEFAULTS.bedWidth,
+    height: SETTINGS_DEFAULTS.bedHeight,
+  };
   const numericFields = {
+    bedWidth: clampBedDim(settings.bedWidth ?? presetSpec.width, presetSpec.width),
+    bedHeight: clampBedDim(settings.bedHeight ?? presetSpec.height, presetSpec.height),
+    imageScale: clampStackValue(
+      Number(settings.imageScale ?? SETTINGS_DEFAULTS.imageScale),
+      Number(controls.imageScale.min),
+      Number(controls.imageScale.max)
+    ),
     baseBlur: Number(settings.baseBlur),
     veilStep: Number(settings.veilStep),
     paperWarmthStep: Number(settings.paperWarmthStep ?? SETTINGS_DEFAULTS.paperWarmthStep),
@@ -450,7 +510,7 @@ function sanitizeSettings(settings) {
   };
   if (Object.values(numericFields).some((value) => Number.isNaN(value))) return null;
   return {
-    canvasPreset: resolveCanvasPreset(settings.canvasPreset),
+    canvasPreset: presetKey,
     imageFit: resolveImageFit(settings.imageFit),
     scannerBgMode: settings.scannerBgMode === "black" ? "black" : "white",
     ...numericFields,
@@ -479,7 +539,13 @@ function applySettings(settings, options = {}) {
   const presetKey = resolveCanvasPreset(settings.canvasPreset);
   controls.canvasPreset.value = presetKey;
   controls.imageFit.value = resolveImageFit(settings.imageFit);
-  applyCanvasPresetDimensions(presetKey);
+  applyCanvasPresetDimensions(presetKey, settings.bedWidth, settings.bedHeight);
+  setRangeNumberPair(
+    controls.imageScale,
+    controls.imageScaleNum,
+    settings.imageScale ?? SETTINGS_DEFAULTS.imageScale,
+    (v) => v.toFixed(2)
+  );
 
   controls.baseBlur.value = String(settings.baseBlur ?? SETTINGS_DEFAULTS.baseBlur);
   controls.veilStep.value = String(settings.veilStep ?? SETTINGS_DEFAULTS.veilStep);
@@ -573,44 +639,188 @@ async function fileToImage(file) {
   }
 }
 
-function drawFittedImage(targetCtx, image, targetW, targetH, imageFit) {
-  const imgW = image.naturalWidth || image.width || targetW;
-  const imgH = image.naturalHeight || image.height || targetH;
+async function fileToVideo(file) {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.src = url;
+  video.muted = true;
+  video.loop = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  await new Promise((resolve, reject) => {
+    const onLoaded = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      URL.revokeObjectURL(url);
+      reject(new Error(`could not load video: ${file.name}`));
+    };
+    const cleanup = () => {
+      video.removeEventListener("loadeddata", onLoaded);
+      video.removeEventListener("error", onError);
+    };
+    video.addEventListener("loadeddata", onLoaded, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    video.load();
+  });
+  return { video, objectUrl: url };
+}
 
-  if (imageFit === "stretch") {
-    targetCtx.drawImage(image, 0, 0, targetW, targetH);
+function formatTimecode(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function getTopVisibleLayer() {
+  for (let i = layers.length - 1; i >= 0; i -= 1) {
+    if (layers[i].visible) return layers[i];
+  }
+  return null;
+}
+
+function getTransportTargetLayer() {
+  if (selectedLayerIndex >= 0 && layers[selectedLayerIndex]?.type === "video") {
+    return layers[selectedLayerIndex];
+  }
+  const topVisible = getTopVisibleLayer();
+  if (topVisible && topVisible.type === "video") return topVisible;
+  return null;
+}
+
+function stopVideoLoop() {
+  if (videoLoopHandle) {
+    if (videoLoopUsesRvfc && activeLiveVideoLayer?.image?.cancelVideoFrameCallback) {
+      activeLiveVideoLayer.image.cancelVideoFrameCallback(videoLoopHandle);
+    } else {
+      window.cancelAnimationFrame(videoLoopHandle);
+    }
+    videoLoopHandle = 0;
+  }
+  activeLiveVideoLayer = null;
+}
+
+function startVideoLoop(layer) {
+  if (activeLiveVideoLayer === layer && videoLoopHandle) return;
+  stopVideoLoop();
+  activeLiveVideoLayer = layer;
+  const video = layer.image;
+  const useRvfc = typeof video.requestVideoFrameCallback === "function";
+  videoLoopUsesRvfc = useRvfc;
+
+  const tick = () => {
+    if (activeLiveVideoLayer !== layer || videoUserPaused || isRenderingSequence) {
+      videoLoopHandle = 0;
+      return;
+    }
+    if (video.readyState >= 2) {
+      layer.needsUpload = true;
+      render();
+      if (!isScrubbingVideo && getTransportTargetLayer() === layer) {
+        syncVideoScrubberValues(layer);
+      }
+    }
+    if (useRvfc) {
+      videoLoopHandle = video.requestVideoFrameCallback(tick);
+    } else {
+      videoLoopHandle = window.requestAnimationFrame(tick);
+    }
+  };
+
+  if (useRvfc) {
+    videoLoopHandle = video.requestVideoFrameCallback(tick);
+  } else {
+    videoLoopHandle = window.requestAnimationFrame(tick);
+  }
+}
+
+function syncVideoScrubberValues(layer) {
+  if (!layer || layer.type !== "video") return;
+  const video = layer.image;
+  const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  videoScrubber.max = String(duration || 1);
+  videoScrubber.value = String(Math.min(duration || 1, current));
+  videoTimeLabel.textContent = `${formatTimecode(current)} / ${formatTimecode(duration)}`;
+}
+
+function updateVideoTransportUi() {
+  const topVisible = getTopVisibleLayer();
+  if (exportVideoBtn) {
+    exportVideoBtn.hidden = !(topVisible && topVisible.type === "video");
+    exportVideoBtn.disabled = isRenderingSequence;
+  }
+  if (!videoTransport) return;
+  const target = getTransportTargetLayer();
+  if (!target) {
+    videoTransport.hidden = true;
     return;
   }
+  const isTopLive = target === topVisible;
+  videoTransport.hidden = false;
+  videoPlayPauseBtn.disabled = !isTopLive || isRenderingSequence;
+  videoPlayPauseBtn.textContent = isTopLive ? (videoUserPaused ? "play" : "pause") : "frozen";
+  videoTargetLabel.textContent = isTopLive ? "live" : `frame · ${target.fileName}`;
+  videoTargetLabel.title = target.fileName;
+  if (!isScrubbingVideo) {
+    syncVideoScrubberValues(target);
+  }
+}
 
-  if (imageFit === "contain") {
-    targetCtx.fillStyle = "#ffffff";
-    targetCtx.fillRect(0, 0, targetW, targetH);
-    const scale = Math.min(targetW / imgW, targetH / imgH);
-    const dw = imgW * scale;
-    const dh = imgH * scale;
-    const dx = (targetW - dw) * 0.5;
-    const dy = (targetH - dh) * 0.5;
-    targetCtx.drawImage(image, dx, dy, dw, dh);
-    return;
+function syncVideoPlaybackState() {
+  const topVisible = getTopVisibleLayer();
+  const liveLayer = topVisible && topVisible.type === "video" ? topVisible : null;
+
+  for (const layer of layers) {
+    if (layer.type !== "video") continue;
+    const video = layer.image;
+    if (layer === liveLayer && !videoUserPaused && !isRenderingSequence) {
+      if (video.paused) {
+        video.play().catch(() => {});
+      }
+    } else {
+      if (!video.paused) {
+        video.pause();
+        layer.needsUpload = true;
+      }
+    }
   }
 
-  const scale = Math.max(targetW / imgW, targetH / imgH);
-  const dw = imgW * scale;
-  const dh = imgH * scale;
-  const dx = (targetW - dw) * 0.5;
-  const dy = (targetH - dh) * 0.5;
-  targetCtx.drawImage(image, dx, dy, dw, dh);
+  if (liveLayer && !videoUserPaused && !isRenderingSequence) {
+    startVideoLoop(liveLayer);
+  } else {
+    stopVideoLoop();
+  }
+
+  updateVideoTransportUi();
+}
+
+function disposeLayerMedia(layer) {
+  if (!layer) return;
+  if (layer.type === "video" && layer.image) {
+    layer.image.pause();
+    layer.image.removeAttribute("src");
+    layer.image.load();
+  }
+  if (layer.objectUrl) {
+    URL.revokeObjectURL(layer.objectUrl);
+    layer.objectUrl = null;
+  }
+  if (glRenderer) glRenderer.releaseLayer(layer);
 }
 
 function updateCanvasSizeLabel() {
   if (!canvasSizeLabel || !canvas) return;
   const presetKey = resolveCanvasPreset(controls.canvasPreset.value);
-  const spec = CANVAS_PRESETS[presetKey];
+  const label = presetKey === "custom" ? "custom" : CANVAS_PRESETS[presetKey].label;
   const visibleCount = layers.filter((l) => l.visible).length;
   const layerSuffix = layers.length
     ? ` · ${visibleCount}/${layers.length} layer${layers.length === 1 ? "" : "s"}`
     : "";
-  canvasSizeLabel.textContent = `${canvas.width}×${canvas.height} · ${spec.label}${layerSuffix}`;
+  canvasSizeLabel.textContent = `${canvas.width}×${canvas.height} · ${label}${layerSuffix}`;
 }
 
 function updateEmptyHint(scannerBg) {
@@ -669,374 +879,11 @@ function getFilmGrainTile(paperWhite) {
   return filmGrainCache.get(key);
 }
 
-function drawGrain(targetCtx, targetCanvas, amount, scannerBg) {
-  if (amount <= 0) return;
-  const tile = getFilmGrainTile(scannerBg.paperTone);
-  const { width, height } = targetCanvas;
-
-  targetCtx.save();
-  targetCtx.globalCompositeOperation = scannerBg.mode === "black" ? "soft-light" : "overlay";
-  targetCtx.globalAlpha = Math.min(0.85, amount * 2.4);
-  targetCtx.fillStyle = targetCtx.createPattern(tile, "repeat");
-  targetCtx.fillRect(0, 0, width, height);
-  targetCtx.restore();
-}
-
-function pixelChroma(r, g, b) {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  return Math.max(rn, gn, bn) - Math.min(rn, gn, bn);
-}
-
-function neutralVellumOpacity(luma, inkStrength) {
-  return Math.min(1, Math.pow(1 - luma, 0.85) * inkStrength);
-}
-
-function buildVellumLayer(
-  layer,
-  drawW,
-  drawH,
-  paperTranslucency,
-  inkStrength,
-  colorTolerance,
-  inkBleed,
-  imageFit
-) {
-  const w = Math.max(1, Math.round(drawW));
-  const h = Math.max(1, Math.round(drawH));
-  const bleed = Math.max(0, Math.min(1, inkBleed));
-  const cacheKey = `${w}x${h}|${paperTranslucency.toFixed(3)}|${inkStrength.toFixed(3)}|${colorTolerance.toFixed(3)}|${bleed.toFixed(3)}|${imageFit}|${layer.seed}`;
-
-  if (layer._cache && layer._cache.key === cacheKey) {
-    return layer._cache.canvas;
+function drawComposite(layersToRender, settings) {
+  if (!glRenderer) {
+    glRenderer = new window.VitelaWebGLRenderer(canvas, getPaperFiberField, getFilmGrainTile);
   }
-
-  if (baseWorkCanvas.width !== w || baseWorkCanvas.height !== h) {
-    baseWorkCanvas.width = w;
-    baseWorkCanvas.height = h;
-  }
-  baseWorkCtx.clearRect(0, 0, w, h);
-  drawFittedImage(baseWorkCtx, layer.image, w, h, imageFit);
-
-  const imgData = baseWorkCtx.getImageData(0, 0, w, h);
-  const px = imgData.data;
-
-  const hasBleed = bleed > 0.001;
-  let inkData = null;
-  let inkPx = null;
-  const fiberField = hasBleed ? getPaperFiberField() : null;
-  const ox = layer.seed & FIBER_MASK;
-  const oy = (layer.seed >>> 8) & FIBER_MASK;
-  const ox2 = (layer.seed >>> 16) & FIBER_MASK;
-  const oy2 = ((layer.seed >>> 24) ^ 0x5a) & FIBER_MASK;
-
-  if (hasBleed) {
-    if (inkMaskCanvas.width !== w || inkMaskCanvas.height !== h) {
-      inkMaskCanvas.width = w;
-      inkMaskCanvas.height = h;
-    }
-    inkData = inkMaskCtx.createImageData(w, h);
-    inkPx = inkData.data;
-  }
-
-  for (let y = 0; y < h; y += 1) {
-    const fiberRow = hasBleed ? ((y + oy) & FIBER_MASK) * FIBER_SIZE : 0;
-    const rowOffset = y * w * 4;
-    for (let x = 0; x < w; x += 1) {
-      const i = rowOffset + x * 4;
-      const r = px[i];
-      const g = px[i + 1];
-      const b = px[i + 2];
-      const a = px[i + 3] / 255;
-      const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-      const chroma = pixelChroma(r, g, b);
-
-      let alphaFromTone = 1;
-      if (chroma <= colorTolerance) {
-        const vellumOpacity = neutralVellumOpacity(luma, inkStrength);
-        alphaFromTone = paperTranslucency + (1 - paperTranslucency) * vellumOpacity;
-      }
-
-      if (hasBleed) {
-        const darkness = Math.max(0, 1 - luma);
-        const colorInk =
-          chroma > colorTolerance
-            ? Math.min(1, (chroma - colorTolerance) * 2.2 + darkness * 0.65)
-            : 0;
-        const inkDensity = Math.max(Math.pow(darkness, 1.3), colorInk) * a;
-
-        if (inkDensity > 0.06) {
-          const fiber = fiberField[fiberRow + ((x + ox) & FIBER_MASK)];
-          const coreSoften = 1 - bleed * 0.07 * (1 - fiber) * (1 - inkDensity * 0.5);
-          alphaFromTone *= coreSoften;
-
-          inkPx[i] = r;
-          inkPx[i + 1] = g;
-          inkPx[i + 2] = b;
-          inkPx[i + 3] = Math.min(255, Math.round(255 * Math.min(1, inkDensity * inkStrength)));
-        }
-      }
-
-      px[i + 3] = Math.round(255 * a * alphaFromTone);
-    }
-  }
-
-  baseWorkCtx.putImageData(imgData, 0, 0);
-
-  let outCanvas = layer._cache?.canvas;
-  if (!outCanvas) {
-    outCanvas = document.createElement("canvas");
-  }
-  if (outCanvas.width !== w || outCanvas.height !== h) {
-    outCanvas.width = w;
-    outCanvas.height = h;
-  }
-  const outCtx = outCanvas.getContext("2d");
-  outCtx.clearRect(0, 0, w, h);
-  outCtx.drawImage(baseWorkCanvas, 0, 0);
-
-  if (hasBleed) {
-    inkMaskCtx.putImageData(inkData, 0, 0);
-
-    if (bleedWorkCanvas.width !== w || bleedWorkCanvas.height !== h) {
-      bleedWorkCanvas.width = w;
-      bleedWorkCanvas.height = h;
-    }
-    bleedWorkCtx.clearRect(0, 0, w, h);
-
-    const resScale = Math.min(w, h) / 1080;
-    const bleedCurve = Math.pow(bleed, 0.9);
-    const tightRadius = (0.65 + bleedCurve * 2.5) * resScale;
-    const softRadius = (2.0 + bleedCurve * 6.8) * resScale;
-
-    bleedWorkCtx.save();
-    bleedWorkCtx.filter = `blur(${tightRadius.toFixed(2)}px)`;
-    bleedWorkCtx.globalAlpha = Math.min(0.76, 0.2 + bleedCurve * 0.52);
-    bleedWorkCtx.drawImage(inkMaskCanvas, 0, 0);
-
-    bleedWorkCtx.filter = `blur(${softRadius.toFixed(2)}px)`;
-    bleedWorkCtx.globalAlpha = Math.min(0.38, 0.06 + bleedCurve * 0.28);
-    bleedWorkCtx.drawImage(inkMaskCanvas, 0, 0);
-    bleedWorkCtx.restore();
-
-    const bleedData = bleedWorkCtx.getImageData(0, 0, w, h);
-    const bpx = bleedData.data;
-
-    for (let y = 0; y < h; y += 1) {
-      const fRow1 = ((y + oy) & FIBER_MASK) * FIBER_SIZE;
-      const fRow2 = (((y << 1) + oy2) & FIBER_MASK) * FIBER_SIZE;
-      const rowOffset = y * w * 4;
-      for (let x = 0; x < w; x += 1) {
-        const ai = rowOffset + x * 4 + 3;
-        const rawA = bpx[ai];
-        if (rawA === 0) continue;
-
-        const an = rawA / 255;
-        const f1 = fiberField[fRow1 + ((x + ox) & FIBER_MASK)];
-        const f2 = fiberField[fRow2 + (((x << 1) + ox2) & FIBER_MASK)];
-        const porosity = f1 * 0.68 + f2 * 0.32;
-
-        const wicked = Math.pow(an, 0.86) * (0.36 + porosity * 0.94);
-        const edgeBreakup = (1 - porosity) * 0.085 * (1 - an);
-        const finalA = Math.max(0, Math.min(1, wicked - edgeBreakup));
-        bpx[ai] = Math.round(finalA * 255);
-      }
-    }
-
-    bleedWorkCtx.putImageData(bleedData, 0, 0);
-
-    outCtx.save();
-    outCtx.globalCompositeOperation = "multiply";
-    outCtx.drawImage(bleedWorkCanvas, 0, 0);
-    outCtx.restore();
-  }
-
-  layer._cache = { key: cacheKey, canvas: outCanvas };
-  return outCanvas;
-}
-
-function rotationCoverScale(degrees, aspect) {
-  if (degrees === 0) return 1;
-  const rad = (Math.abs(degrees) * Math.PI) / 180;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  const w = aspect;
-  const h = 1;
-  return Math.max((w * c + h * s) / w, (w * s + h * c) / h);
-}
-
-function applyStackTransform(
-  targetCtx,
-  x,
-  y,
-  drawW,
-  drawH,
-  depthFromBottom,
-  stackOffsetY,
-  stackOffsetZ,
-  stackRotation,
-  stackRotationZoom
-) {
-  const yShift = depthFromBottom * stackOffsetY;
-  const depthScale = 1 + depthFromBottom * stackOffsetZ;
-  const rotationSign = depthFromBottom % 2 === 0 ? 1 : -1;
-  const layerRotationDeg = rotationSign * stackRotation;
-  const rotationRad = (layerRotationDeg * Math.PI) / 180;
-  let scale = depthScale;
-  if (stackRotation !== 0) {
-    const aspect = drawW / drawH;
-    const cover = rotationCoverScale(Math.abs(layerRotationDeg), aspect);
-    scale *= cover * (1 + stackRotationZoom);
-  }
-  targetCtx.translate(x + drawW * 0.5, y + drawH * 0.5 + yShift);
-  targetCtx.rotate(rotationRad);
-  targetCtx.scale(scale, scale);
-  targetCtx.translate(-drawW * 0.5, -drawH * 0.5);
-}
-
-function paperWarmthScale(paperTranslucency) {
-  const t = Math.max(0, Math.min(1, paperTranslucency));
-  return 0.08 + t * t * 0.92;
-}
-
-function effectivePaperWarmth(paperWarmthStep, paperTranslucency, stackIndex, stackTotal) {
-  const depthBoost = 0.8 + (stackIndex / Math.max(1, stackTotal)) * 0.45;
-  return paperWarmthStep * paperWarmthScale(paperTranslucency) * depthBoost;
-}
-
-function warmVeilColor(paperWhite, depthFromTop, paperWarmthStep, paperTranslucency) {
-  const warmthScale = paperWarmthScale(paperTranslucency);
-  const stackBias = Math.min(1, depthFromTop * paperWarmthStep * 24 * warmthScale);
-  const g = Math.min(255, Math.round(paperWhite + 4 + stackBias * 10));
-  const b = Math.max(198, Math.round(paperWhite - 14 - stackBias * 38));
-  return `rgb(255, ${g}, ${b})`;
-}
-
-function applyPaperWarmthAccumulation(targetCtx, targetCanvas, warmthAlpha, paperWhite, paperTranslucency) {
-  if (warmthAlpha <= 0) return;
-  const scaled = warmthAlpha * paperWarmthScale(paperTranslucency);
-  const colorAlpha = Math.min(0.42, scaled * 1.15);
-  const softAlpha = Math.min(0.28, scaled * 0.7);
-  if (colorAlpha <= 0 && softAlpha <= 0) return;
-
-  const wg = Math.min(255, paperWhite + 10);
-  const wb = Math.max(196, paperWhite - 36);
-  const warmFill = `rgb(255, ${wg}, ${wb})`;
-
-  if (colorAlpha > 0) {
-    targetCtx.save();
-    targetCtx.globalCompositeOperation = "color";
-    targetCtx.globalAlpha = colorAlpha;
-    targetCtx.fillStyle = warmFill;
-    targetCtx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
-    targetCtx.restore();
-  }
-
-  if (softAlpha > 0) {
-    targetCtx.save();
-    targetCtx.globalCompositeOperation = "soft-light";
-    targetCtx.globalAlpha = softAlpha;
-    targetCtx.fillStyle = warmFill;
-    targetCtx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
-    targetCtx.restore();
-  }
-}
-
-function drawComposite(targetCtx, targetCanvas, layersToRender, settings) {
-  const {
-    imageFit,
-    baseBlur,
-    scannerBg,
-    grain,
-    blurStep,
-    veilStep,
-    paperWarmthStep,
-    paperTranslucency,
-    colorTolerance,
-    inkStrength,
-    inkBleed,
-    stackOffsetY,
-    stackOffsetZ,
-    stackRotation,
-    stackRotationZoom,
-  } = settings;
-
-  targetCtx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
-  targetCtx.fillStyle = `rgb(${scannerBg.r}, ${scannerBg.g}, ${scannerBg.b})`;
-  targetCtx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
-
-  const drawW = targetCanvas.width;
-  const drawH = targetCanvas.height;
-
-  for (let i = 0; i < layersToRender.length; i += 1) {
-    const layer = layersToRender[i];
-    const depthFromTop = layersToRender.length - 1 - i;
-    const layerBaseBlur = layerOverrideValue(layer, "baseBlur", baseBlur);
-    const layerBlurStep = layerOverrideValue(layer, "blurStep", blurStep);
-    const layerVeilStep = layerOverrideValue(layer, "veilStep", veilStep);
-    const layerPaperWarmthStep = layerOverrideValue(layer, "paperWarmthStep", paperWarmthStep);
-    const layerPaperTranslucency = layerOverrideValue(layer, "paperTranslucency", paperTranslucency);
-    const layerColorTolerance = layerOverrideValue(layer, "colorTolerance", colorTolerance);
-    const layerInkStrength = layerOverrideValue(layer, "inkStrength", inkStrength);
-    const layerInkBleed = layerOverrideValue(layer, "inkBleed", inkBleed);
-
-    const blurPx = layerBaseBlur + depthFromTop * layerBlurStep;
-    const veilAlpha = Math.min(0.45, 0.02 + depthFromTop * layerVeilStep);
-    const vellumLayer = buildVellumLayer(
-      layer,
-      drawW,
-      drawH,
-      layerPaperTranslucency,
-      layerInkStrength,
-      layerColorTolerance,
-      layerInkBleed,
-      imageFit
-    );
-
-    const depthFromBottom = i;
-    targetCtx.save();
-    applyStackTransform(
-      targetCtx,
-      0,
-      0,
-      drawW,
-      drawH,
-      depthFromBottom,
-      stackOffsetY,
-      stackOffsetZ,
-      stackRotation,
-      stackRotationZoom
-    );
-    targetCtx.filter = blurPx > 0.01 ? `blur(${blurPx.toFixed(2)}px)` : "none";
-    targetCtx.drawImage(vellumLayer, 0, 0, drawW, drawH);
-    targetCtx.filter = "none";
-    targetCtx.globalAlpha = veilAlpha;
-    targetCtx.fillStyle = warmVeilColor(
-      scannerBg.paperTone,
-      depthFromTop,
-      layerPaperWarmthStep,
-      layerPaperTranslucency
-    );
-    targetCtx.fillRect(0, 0, drawW, drawH);
-    targetCtx.restore();
-
-    const layerWarmth = effectivePaperWarmth(
-      layerPaperWarmthStep,
-      layerPaperTranslucency,
-      i + 1,
-      layersToRender.length
-    );
-    applyPaperWarmthAccumulation(
-      targetCtx,
-      targetCanvas,
-      layerWarmth,
-      scannerBg.paperTone,
-      layerPaperTranslucency
-    );
-  }
-
-  drawGrain(targetCtx, targetCanvas, grain, scannerBg);
+  glRenderer.render(layersToRender, settings, layerOverrideValue);
 }
 
 function scheduleRender() {
@@ -1082,8 +929,9 @@ function render() {
   updateCanvasSizeLabel();
 
   const visibleLayers = layers.filter((layer) => layer.visible);
-  drawComposite(ctx, canvas, visibleLayers, {
+  drawComposite(visibleLayers, {
     imageFit: resolveImageFit(controls.imageFit.value),
+    imageScale: globals.imageScale,
     baseBlur: globals.baseBlur,
     scannerBg,
     grain,
@@ -1108,23 +956,59 @@ function triggerDownload(dataUrl, filename) {
   a.click();
 }
 
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.download = filename;
+  a.href = url;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 function wait(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-async function renderSequence() {
-  if (isRenderingSequence) return;
-  const sourceLayers = layers.filter((layer) => layer.visible);
-  if (!sourceLayers.length) {
-    window.alert("no visible layers to render.");
-    return;
+function seekVideoTo(video, time) {
+  const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  const target = duration > 0 ? Math.min(duration, Math.max(0, time)) : Math.max(0, time || 0);
+  if (Math.abs(video.currentTime - target) < 0.005 && video.readyState >= 2) {
+    return Promise.resolve();
   }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      video.removeEventListener("seeked", finish);
+      resolve();
+    };
+    video.addEventListener("seeked", finish, { once: true });
+    window.setTimeout(finish, 1500);
+    video.currentTime = target;
+  });
+}
 
-  isRenderingSequence = true;
-  renderSequenceBtn.disabled = true;
-  renderStatus.textContent = "preparing...";
+function pickRecorderMimeType() {
+  if (typeof MediaRecorder === "undefined") return null;
+  const candidates = [
+    { mimeType: "video/mp4;codecs=avc1.42E01E", ext: "mp4" },
+    { mimeType: "video/mp4;codecs=h264", ext: "mp4" },
+    { mimeType: "video/mp4", ext: "mp4" },
+    { mimeType: "video/webm;codecs=vp9", ext: "webm" },
+    { mimeType: "video/webm;codecs=vp8", ext: "webm" },
+    { mimeType: "video/webm", ext: "webm" },
+  ];
+  for (const candidate of candidates) {
+    if (MediaRecorder.isTypeSupported(candidate.mimeType)) {
+      return candidate;
+    }
+  }
+  return { mimeType: "", ext: "webm" };
+}
 
-  const settings = {
+function buildRenderSettingsSnapshot() {
+  return {
     ...globalSettingsSnapshot(),
     imageFit: resolveImageFit(controls.imageFit.value),
     scannerBg: scannerBackgroundFromParts(
@@ -1137,29 +1021,255 @@ async function renderSequence() {
     stackRotation: Number(controls.stackRotation.value),
     stackRotationZoom: Number(controls.stackRotationZoom.value),
   };
+}
 
-  const offscreen = document.createElement("canvas");
-  offscreen.width = canvas.width;
-  offscreen.height = canvas.height;
-  const offCtx = offscreen.getContext("2d");
+function setExportBusy(busy) {
+  isRenderingSequence = busy;
+  if (!busy) {
+    cancelExportRequested = false;
+    activeRecorderStop = null;
+  }
+  renderSequenceBtn.disabled = busy;
+  if (exportBtn) exportBtn.disabled = busy;
+  if (exportVideoBtn) exportVideoBtn.disabled = busy;
+  if (cancelRenderBtn) cancelRenderBtn.hidden = !busy;
+  syncVideoPlaybackState();
+}
+
+async function recordStackVideo(stackSlice, settings, onProgress) {
+  const format = pickRecorderMimeType();
+  if (!format || typeof canvas.captureStream !== "function") {
+    throw new Error("video export is not supported in this browser.");
+  }
+
+  const topLayer = stackSlice[stackSlice.length - 1];
+  const video = topLayer.image;
+  const rawDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+  const targetDuration = Math.min(rawDuration, MAX_VIDEO_EXPORT_SECONDS);
+
+  video.pause();
+  video.loop = false;
+  await seekVideoTo(video, 0);
+  topLayer.needsUpload = true;
+  drawComposite(stackSlice, settings);
+
+  const stream = canvas.captureStream(30);
+  const options = { videoBitsPerSecond: 12000000 };
+  if (format.mimeType) options.mimeType = format.mimeType;
+
+  const recorder = new MediaRecorder(stream, options);
+  const chunks = [];
+  recorder.ondataavailable = (event) => {
+    if (event.data && event.data.size > 0) {
+      chunks.push(event.data);
+    }
+  };
+
+  let rafHandle = 0;
+  let rvfcHandle = 0;
+  let safetyTimer = 0;
+  let stopped = false;
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      if (rafHandle) window.cancelAnimationFrame(rafHandle);
+      if (rvfcHandle && video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(rvfcHandle);
+      }
+      if (safetyTimer) window.clearTimeout(safetyTimer);
+      video.removeEventListener("ended", stopRecording);
+      stream.getTracks().forEach((track) => track.stop());
+      if (activeRecorderStop === stopRecording) activeRecorderStop = null;
+    };
+
+    const stopRecording = () => {
+      if (stopped) return;
+      stopped = true;
+      video.pause();
+      if (recorder.state !== "inactive") {
+        recorder.stop();
+      }
+    };
+
+    activeRecorderStop = stopRecording;
+
+    recorder.onerror = (event) => {
+      cleanup();
+      reject(event.error || new Error("media recorder error."));
+    };
+
+    recorder.onstop = () => {
+      cleanup();
+      if (cancelExportRequested) {
+        resolve({ cancelled: true, blob: null, ext: format.ext });
+        return;
+      }
+      const blob = new Blob(chunks, { type: format.mimeType || "video/webm" });
+      resolve({ cancelled: false, blob, ext: format.ext });
+    };
+
+    const useRvfc = typeof video.requestVideoFrameCallback === "function";
+
+    const renderTick = () => {
+      if (stopped || cancelExportRequested) {
+        stopRecording();
+        return;
+      }
+      if (video.readyState >= 2) {
+        topLayer.needsUpload = true;
+        drawComposite(stackSlice, settings);
+      }
+      const current = Math.min(targetDuration, video.currentTime || 0);
+      if (onProgress) onProgress(current, targetDuration);
+      if (video.ended || current >= targetDuration - 0.02) {
+        stopRecording();
+        return;
+      }
+      if (useRvfc) {
+        rvfcHandle = video.requestVideoFrameCallback(renderTick);
+      } else {
+        rafHandle = window.requestAnimationFrame(renderTick);
+      }
+    };
+
+    video.addEventListener("ended", stopRecording, { once: true });
+    safetyTimer = window.setTimeout(stopRecording, Math.ceil((targetDuration + 0.6) * 1000));
+
+    recorder.start(250);
+    video.play().then(() => {
+      if (stopped || cancelExportRequested) {
+        stopRecording();
+        return;
+      }
+      if (useRvfc) {
+        rvfcHandle = video.requestVideoFrameCallback(renderTick);
+      } else {
+        rafHandle = window.requestAnimationFrame(renderTick);
+      }
+    }).catch((err) => {
+      cleanup();
+      if (recorder.state !== "inactive") recorder.stop();
+      reject(err);
+    });
+  });
+}
+
+async function exportCurrentVideo() {
+  if (isRenderingSequence) return;
+  const sourceLayers = layers.filter((layer) => layer.visible);
+  const topLayer = sourceLayers[sourceLayers.length - 1];
+  if (!topLayer || topLayer.type !== "video") return;
+
+  const savedTime = topLayer.image.currentTime || 0;
+  setExportBusy(true);
+  renderStatus.textContent = "preparing video...";
+
+  const settings = buildRenderSettingsSnapshot();
+  const presetKey = resolveCanvasPreset(controls.canvasPreset.value);
+  const presetSlug = presetKey === "custom" ? `${canvas.width}x${canvas.height}` : presetKey.replace(":", "x");
+
+  try {
+    const result = await recordStackVideo(sourceLayers, settings, (cur, total) => {
+      renderStatus.textContent = `recording video · ${formatTimecode(cur)} / ${formatTimecode(total)}`;
+    });
+    if (result.cancelled) {
+      renderStatus.textContent = "export cancelled.";
+    } else {
+      triggerBlobDownload(
+        result.blob,
+        `vellum-${presetSlug}-${new Date().toISOString().replace(/[:.]/g, "-")}.${result.ext}`
+      );
+      renderStatus.textContent = `exported video (.${result.ext}).`;
+    }
+  } catch (error) {
+    renderStatus.textContent = "video export failed.";
+    window.alert(`video export error: ${error.message}`);
+  } finally {
+    topLayer.image.loop = true;
+    await seekVideoTo(topLayer.image, savedTime);
+    topLayer.needsUpload = true;
+    setExportBusy(false);
+    render();
+    window.setTimeout(() => {
+      if (!isRenderingSequence) renderStatus.textContent = "";
+    }, 3000);
+  }
+}
+
+async function renderSequence() {
+  if (isRenderingSequence) return;
+  const sourceLayers = layers.filter((layer) => layer.visible);
+  if (!sourceLayers.length) {
+    window.alert("no visible layers to render.");
+    return;
+  }
+
+  const savedTimes = new Map();
+  for (const layer of sourceLayers) {
+    if (layer.type === "video") {
+      savedTimes.set(layer, layer.image.currentTime || 0);
+    }
+  }
+
+  setExportBusy(true);
+  renderStatus.textContent = "preparing...";
+
+  const settings = buildRenderSettingsSnapshot();
+  let exportedCount = 0;
 
   try {
     for (let step = 1; step <= sourceLayers.length; step += 1) {
-      renderStatus.textContent = `rendering ${step}/${sourceLayers.length}...`;
+      if (cancelExportRequested) break;
       const stackSlice = sourceLayers.slice(0, step);
-      drawComposite(offCtx, offscreen, stackSlice, settings);
+      const topLayer = stackSlice[stackSlice.length - 1];
       const padded = String(step).padStart(2, "0");
       const total = String(sourceLayers.length).padStart(2, "0");
-      triggerDownload(offscreen.toDataURL("image/png"), `vellum-seq-${padded}-of-${total}.png`);
-      await wait(120);
+
+      for (let j = 0; j < stackSlice.length - 1; j += 1) {
+        const lower = stackSlice[j];
+        if (lower.type === "video") {
+          const targetTime = savedTimes.get(lower) ?? 0;
+          await seekVideoTo(lower.image, targetTime);
+          lower.needsUpload = true;
+        }
+      }
+
+      if (topLayer.type === "video") {
+        const result = await recordStackVideo(stackSlice, settings, (cur, dur) => {
+          renderStatus.textContent = `recording ${step}/${sourceLayers.length} · ${formatTimecode(cur)} / ${formatTimecode(dur)}`;
+        });
+        topLayer.image.loop = true;
+        await seekVideoTo(topLayer.image, savedTimes.get(topLayer) ?? 0);
+        topLayer.needsUpload = true;
+        if (result.cancelled) break;
+        triggerBlobDownload(result.blob, `vellum-seq-${padded}-of-${total}.${result.ext}`);
+        exportedCount += 1;
+        await wait(160);
+      } else {
+        renderStatus.textContent = `rendering ${step}/${sourceLayers.length}...`;
+        drawComposite(stackSlice, settings);
+        triggerDownload(canvas.toDataURL("image/png"), `vellum-seq-${padded}-of-${total}.png`);
+        exportedCount += 1;
+        await wait(120);
+      }
     }
-    renderStatus.textContent = `exported sequence (${sourceLayers.length} images).`;
+    if (cancelExportRequested) {
+      renderStatus.textContent = `cancelled (${exportedCount}/${sourceLayers.length} exported).`;
+    } else {
+      renderStatus.textContent = `exported sequence (${exportedCount} item${exportedCount === 1 ? "" : "s"}).`;
+    }
   } catch (error) {
     renderStatus.textContent = "sequence render failed.";
     window.alert(`sequence render error: ${error.message}`);
   } finally {
-    isRenderingSequence = false;
-    renderSequenceBtn.disabled = false;
+    for (const [layer, time] of savedTimes.entries()) {
+      layer.image.loop = true;
+      await seekVideoTo(layer.image, time);
+      layer.needsUpload = true;
+    }
+    setExportBusy(false);
+    updateLayersUi();
+    render();
     window.setTimeout(() => {
       if (!isRenderingSequence) renderStatus.textContent = "";
     }, 3000);
@@ -1188,7 +1298,9 @@ function removeLayer(index) {
   } else if (selectedLayerIndex > index) {
     selectedLayerIndex -= 1;
   }
-  layers.splice(index, 1);
+  const [removed] = layers.splice(index, 1);
+  disposeLayerMedia(removed);
+  syncVideoPlaybackState();
   updateSettingsContextUi();
   updateLayersUi();
   render();
@@ -1224,6 +1336,7 @@ function updateLayersUi() {
       const dropIndex = Number(li.dataset.index);
       reorderLayers(dragIndex, dropIndex);
       dragIndex = -1;
+      syncVideoPlaybackState();
       updateLayersUi();
       scheduleRender();
     });
@@ -1243,7 +1356,19 @@ function updateLayersUi() {
 
     const infoEl = document.createElement("div");
     infoEl.className = "layer-info";
-    infoEl.textContent = index === layers.length - 1 ? "top" : index === 0 ? "bottom" : "middle";
+    const posLabel = index === layers.length - 1 ? "top" : index === 0 ? "bottom" : "middle";
+    if (layer.type === "video") {
+      const topVisible = getTopVisibleLayer();
+      if (layer === topVisible) {
+        infoEl.textContent = `${posLabel} · video · ${videoUserPaused ? "paused" : "live"}`;
+        if (!videoUserPaused) infoEl.classList.add("layer-live-dot");
+      } else {
+        const t = formatTimecode(layer.image.currentTime || 0);
+        infoEl.textContent = `${posLabel} · frame ${t}`;
+      }
+    } else {
+      infoEl.textContent = posLabel;
+    }
 
     meta.append(nameEl, infoEl);
 
@@ -1268,6 +1393,7 @@ function updateLayersUi() {
     visBtn.textContent = layer.visible ? "visible" : "hidden";
     visBtn.onclick = () => {
       layer.visible = !layer.visible;
+      syncVideoPlaybackState();
       updateLayersUi();
       scheduleRender();
     };
@@ -1291,24 +1417,60 @@ function updateLayersUi() {
 async function handleFiles(files) {
   const added = [];
   for (const file of files) {
-    if (!file.type.startsWith("image/")) continue;
-    const image = await fileToImage(file);
-    const id = layerIdCounter++;
-    added.push({
-      id,
-      seed: hashStringSeed(file.name, id * 2654435761),
-      fileName: file.name,
-      order: parseSlideOrder(file.name),
-      image,
-      visible: true,
-      overrides: {},
-      _cache: null,
-    });
+    const isImage = file.type.startsWith("image/");
+    const isVideo = file.type.startsWith("video/");
+    if (!isImage && !isVideo) continue;
+    try {
+      const id = layerIdCounter++;
+      if (isVideo) {
+        const { video, objectUrl } = await fileToVideo(file);
+        const layer = {
+          id,
+          type: "video",
+          seed: hashStringSeed(file.name, id * 2654435761),
+          fileName: file.name,
+          order: parseSlideOrder(file.name),
+          image: video,
+          objectUrl,
+          needsUpload: true,
+          visible: true,
+          overrides: {},
+        };
+        video.addEventListener("seeked", () => {
+          layer.needsUpload = true;
+          if (!isScrubbingVideo && getTransportTargetLayer() === layer) {
+            syncVideoScrubberValues(layer);
+          }
+          if (layer !== getTopVisibleLayer()) {
+            updateLayersUi();
+          }
+          scheduleRender();
+        });
+        added.push(layer);
+      } else {
+        const image = await fileToImage(file);
+        added.push({
+          id,
+          type: "image",
+          seed: hashStringSeed(file.name, id * 2654435761),
+          fileName: file.name,
+          order: parseSlideOrder(file.name),
+          image,
+          objectUrl: null,
+          needsUpload: true,
+          visible: true,
+          overrides: {},
+        });
+      }
+    } catch (error) {
+      console.warn(error);
+    }
   }
   if (!added.length) return;
   layers = [...layers, ...added].sort(
     (a, b) => a.order - b.order || a.fileName.localeCompare(b.fileName, "en")
   );
+  syncVideoPlaybackState();
   updateLayersUi();
   render();
 }
@@ -1347,15 +1509,63 @@ if (canvasDropZone) {
 
 controls.canvasPreset.addEventListener("change", () => {
   const presetKey = resolveCanvasPreset(controls.canvasPreset.value);
-  syncGlobalCacheField("canvasPreset", presetKey);
   applyCanvasPresetDimensions(presetKey);
+  syncGlobalCacheField("canvasPreset", presetKey);
+  syncGlobalCacheField("bedWidth", canvas.width);
+  syncGlobalCacheField("bedHeight", canvas.height);
   scheduleRender();
 });
+
+function handleCustomBedDimChange() {
+  const w = clampBedDim(controls.bedWidth.value, canvas.width);
+  const h = clampBedDim(controls.bedHeight.value, canvas.height);
+  const matchingPreset = Object.entries(CANVAS_PRESETS).find(
+    ([, spec]) => spec.width === w && spec.height === h
+  );
+  const nextPreset = matchingPreset ? matchingPreset[0] : "custom";
+  controls.canvasPreset.value = nextPreset;
+  applyBedDimensions(w, h);
+  syncGlobalCacheField("canvasPreset", nextPreset);
+  syncGlobalCacheField("bedWidth", w);
+  syncGlobalCacheField("bedHeight", h);
+  scheduleRender();
+}
+
+controls.bedWidth.addEventListener("change", handleCustomBedDimChange);
+controls.bedHeight.addEventListener("change", handleCustomBedDimChange);
 
 controls.imageFit.addEventListener("change", () => {
   const fit = resolveImageFit(controls.imageFit.value);
   syncGlobalCacheField("imageFit", fit);
   scheduleRender();
+});
+
+function applyImageScaleValue(value, syncNumberText = true) {
+  const clamped = clampStackValue(
+    value,
+    Number(controls.imageScale.min),
+    Number(controls.imageScale.max)
+  );
+  controls.imageScale.value = String(clamped);
+  if (syncNumberText) {
+    controls.imageScaleNum.value = clamped.toFixed(2);
+  }
+  handleLayerAwareControlInput("imageScale", clamped);
+}
+
+controls.imageScale.addEventListener("input", () => {
+  applyImageScaleValue(Number(controls.imageScale.value), true);
+});
+controls.imageScaleNum.addEventListener("input", () => {
+  const raw = controls.imageScaleNum.value;
+  if (raw === "" || raw === "." || raw === "0.") return;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return;
+  applyImageScaleValue(parsed, false);
+});
+controls.imageScaleNum.addEventListener("change", () => {
+  const parsed = Number(controls.imageScaleNum.value);
+  applyImageScaleValue(Number.isFinite(parsed) ? parsed : Number(controls.imageScale.value), true);
 });
 
 [
@@ -1399,8 +1609,56 @@ if (settingsContextLabel) {
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && selectedLayerIndex >= 0) {
     deselectLayer();
+    return;
+  }
+  if (event.code === "Space") {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON") return;
+    const topVisible = getTopVisibleLayer();
+    if (topVisible && topVisible.type === "video") {
+      event.preventDefault();
+      videoUserPaused = !videoUserPaused;
+      syncVideoPlaybackState();
+      updateLayersUi();
+    }
   }
 });
+
+if (videoPlayPauseBtn) {
+  videoPlayPauseBtn.onclick = () => {
+    const topVisible = getTopVisibleLayer();
+    if (!topVisible || topVisible.type !== "video") return;
+    videoUserPaused = !videoUserPaused;
+    syncVideoPlaybackState();
+    updateLayersUi();
+  };
+}
+
+if (videoScrubber) {
+  videoScrubber.addEventListener("pointerdown", () => {
+    isScrubbingVideo = true;
+  });
+  videoScrubber.addEventListener("input", () => {
+    const target = getTransportTargetLayer();
+    if (!target || target.type !== "video") return;
+    const nextTime = Number(videoScrubber.value);
+    if (!Number.isFinite(nextTime)) return;
+    target.image.currentTime = nextTime;
+    const duration = Number.isFinite(target.image.duration) ? target.image.duration : 0;
+    videoTimeLabel.textContent = `${formatTimecode(nextTime)} / ${formatTimecode(duration)}`;
+  });
+  const finishScrub = () => {
+    isScrubbingVideo = false;
+    const target = getTransportTargetLayer();
+    if (target && target.type === "video") {
+      target.needsUpload = true;
+      updateLayersUi();
+      scheduleRender();
+    }
+  };
+  videoScrubber.addEventListener("change", finishScrub);
+  videoScrubber.addEventListener("pointerup", finishScrub);
+}
 
 bindRangeNumber("stackOffsetY", controls.stackOffsetY, controls.stackOffsetYNum, (v) => v.toFixed(1));
 bindRangeNumber("stackOffsetZ", controls.stackOffsetZ, controls.stackOffsetZNum, (v) => v.toFixed(4));
@@ -1413,25 +1671,43 @@ bindRangeNumber(
 );
 
 exportBtn.onclick = () => {
-  if (!layers.length) return;
-  const presetSlug = resolveCanvasPreset(controls.canvasPreset.value).replace(":", "x");
+  if (!layers.length || isRenderingSequence) return;
+  const presetKey = resolveCanvasPreset(controls.canvasPreset.value);
+  const presetSlug = presetKey === "custom" ? `${canvas.width}x${canvas.height}` : presetKey.replace(":", "x");
   triggerDownload(
     canvas.toDataURL("image/png"),
     `vellum-${presetSlug}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`
   );
 };
 
+if (exportVideoBtn) {
+  exportVideoBtn.onclick = () => {
+    exportCurrentVideo();
+  };
+}
+
 renderSequenceBtn.onclick = () => {
   renderSequence();
 };
 
+if (cancelRenderBtn) {
+  cancelRenderBtn.onclick = () => {
+    cancelExportRequested = true;
+    if (activeRecorderStop) activeRecorderStop();
+  };
+}
+
 clearBtn.onclick = () => {
+  stopVideoLoop();
+  for (const layer of layers) disposeLayerMedia(layer);
   layers = [];
   selectedLayerIndex = -1;
   cachedGlobalSettings = null;
+  videoUserPaused = false;
   fileInput.value = "";
   updateSettingsContextUi();
   updateLayersUi();
+  updateVideoTransportUi();
   render();
 };
 
