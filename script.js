@@ -9,6 +9,13 @@ const renderSequenceBtn = document.getElementById("renderSequenceBtn");
 const cancelRenderBtn = document.getElementById("cancelRenderBtn");
 const clearBtn = document.getElementById("clearBtn");
 const renderStatus = document.getElementById("renderStatus");
+const layersPanel = document.getElementById("layersPanel");
+const layersPanelTitle = document.getElementById("layersPanelTitle");
+const layersPanelBody = document.getElementById("layersPanelBody");
+const layersPanelFooter = document.getElementById("layersPanelFooter");
+const sortLayersBtn = document.getElementById("sortLayersBtn");
+const reverseLayersBtn = document.getElementById("reverseLayersBtn");
+const toggleLayersPanelBtn = document.getElementById("toggleLayersPanelBtn");
 const layersList = document.getElementById("layersList");
 const presetSelect = document.getElementById("presetSelect");
 const loadPresetBtn = document.getElementById("loadPresetBtn");
@@ -92,12 +99,28 @@ const LAYER_OVERRIDE_KEYS = new Set([
   "inkBleed",
 ]);
 
-const parseSlideOrder = (n) =>
-  n.match(/(\d+)(?!.*\d)/) ? Number(n.match(/(\d+)(?!.*\d)/)[1]) : Number.MAX_SAFE_INTEGER;
+const stripFileExtension = (name) => name.replace(/\.[^/.]+$/, "");
+const naturalFileCollator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+const parseSlideOrder = (n) => {
+  const base = stripFileExtension(n);
+  const match = base.match(/(\d+)(?!.*\d)/);
+  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+};
+const compareLayersByName = (a, b) =>
+  (a.order - b.order) ||
+  naturalFileCollator.compare(stripFileExtension(a.fileName), stripFileExtension(b.fileName)) ||
+  naturalFileCollator.compare(a.fileName, b.fileName);
 
 let glRenderer = null;
 
-let dragIndex = -1;
+const thumbCanvas = document.createElement("canvas");
+thumbCanvas.width = 72;
+thumbCanvas.height = 72;
+const thumbCtx = thumbCanvas.getContext("2d");
+
+let pointerDrag = null;
+let dragAutoScrollRaf = 0;
+let dragAutoScrollVelocity = 0;
 let isRenderingSequence = false;
 let cancelExportRequested = false;
 let activeRecorderStop = null;
@@ -1276,19 +1299,183 @@ async function renderSequence() {
   }
 }
 
+function createLayerThumbnail(source) {
+  const srcW = source.videoWidth || source.naturalWidth || source.width || 0;
+  const srcH = source.videoHeight || source.naturalHeight || source.height || 0;
+  if (!srcW || !srcH) return "";
+  const size = thumbCanvas.width;
+  const scale = Math.max(size / srcW, size / srcH);
+  const dw = srcW * scale;
+  const dh = srcH * scale;
+  const dx = (size - dw) * 0.5;
+  const dy = (size - dh) * 0.5;
+  thumbCtx.clearRect(0, 0, size, size);
+  thumbCtx.fillStyle = "#141414";
+  thumbCtx.fillRect(0, 0, size, size);
+  thumbCtx.drawImage(source, dx, dy, dw, dh);
+  return thumbCanvas.toDataURL("image/jpeg", 0.72);
+}
+
 function reorderLayers(fromIndex, toIndex) {
-  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+  if (fromIndex < 0 || toIndex < 0 || fromIndex >= layers.length || toIndex >= layers.length || fromIndex === toIndex) {
+    return;
+  }
+  const selectedLayer = selectedLayerIndex >= 0 ? layers[selectedLayerIndex] : null;
   const updated = [...layers];
   const [moved] = updated.splice(fromIndex, 1);
   updated.splice(toIndex, 0, moved);
   layers = updated;
-  if (selectedLayerIndex === fromIndex) {
-    selectedLayerIndex = toIndex;
-  } else if (fromIndex < selectedLayerIndex && toIndex >= selectedLayerIndex) {
-    selectedLayerIndex -= 1;
-  } else if (fromIndex > selectedLayerIndex && toIndex <= selectedLayerIndex) {
-    selectedLayerIndex += 1;
+  selectedLayerIndex = selectedLayer ? layers.indexOf(selectedLayer) : -1;
+}
+
+function reorderLayerByDisplayPos(fromDisp, targetDisp, place) {
+  if (fromDisp < 0 || targetDisp < 0) return false;
+  const selectedLayer = selectedLayerIndex >= 0 ? layers[selectedLayerIndex] : null;
+  const displayArr = [...layers].reverse();
+  let insertDisp = place === "before" ? targetDisp : targetDisp + 1;
+  if (fromDisp === insertDisp || fromDisp + 1 === insertDisp) return false;
+  const [moved] = displayArr.splice(fromDisp, 1);
+  if (fromDisp < insertDisp) insertDisp -= 1;
+  displayArr.splice(insertDisp, 0, moved);
+  layers = displayArr.reverse();
+  selectedLayerIndex = selectedLayer ? layers.indexOf(selectedLayer) : -1;
+  return true;
+}
+
+function clearDropIndicators() {
+  layersList.querySelectorAll(".layer-row").forEach((row) => {
+    row.classList.remove("is-dragging", "is-drop-before", "is-drop-after");
+  });
+  layersList.classList.remove("is-reordering");
+}
+
+function stopDragAutoScroll() {
+  dragAutoScrollVelocity = 0;
+  if (dragAutoScrollRaf) {
+    window.cancelAnimationFrame(dragAutoScrollRaf);
+    dragAutoScrollRaf = 0;
   }
+}
+
+function runDragAutoScroll() {
+  if (!pointerDrag || !pointerDrag.active || dragAutoScrollVelocity === 0 || !layersPanelBody) {
+    dragAutoScrollRaf = 0;
+    return;
+  }
+  layersPanelBody.scrollTop += dragAutoScrollVelocity;
+  updatePointerDropTarget(pointerDrag.lastClientY);
+  dragAutoScrollRaf = window.requestAnimationFrame(runDragAutoScroll);
+}
+
+function updatePointerDropTarget(clientY) {
+  if (!pointerDrag || !pointerDrag.active) return;
+  const rows = Array.from(layersList.querySelectorAll(".layer-row"));
+  if (!rows.length) return;
+
+  rows.forEach((row) => row.classList.remove("is-drop-before", "is-drop-after"));
+
+  let targetRow = rows[rows.length - 1];
+  let place = "after";
+
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect();
+    if (clientY < rect.top + rect.height * 0.5) {
+      targetRow = row;
+      place = "before";
+      break;
+    }
+    if (clientY <= rect.bottom) {
+      targetRow = row;
+      place = "after";
+      break;
+    }
+  }
+
+  targetRow.classList.add(place === "before" ? "is-drop-before" : "is-drop-after");
+  pointerDrag.targetDisp = Number(targetRow.dataset.disp);
+  pointerDrag.place = place;
+}
+
+function handlePointerDragMove(event) {
+  if (!pointerDrag) return;
+  const dy = Math.abs(event.clientY - pointerDrag.startY);
+  if (!pointerDrag.active) {
+    if (dy < 4) return;
+    pointerDrag.active = true;
+    pointerDrag.moved = true;
+    pointerDrag.rowEl.classList.add("is-dragging");
+    layersList.classList.add("is-reordering");
+  }
+
+  pointerDrag.lastClientY = event.clientY;
+  updatePointerDropTarget(event.clientY);
+
+  if (layersPanelBody) {
+    const rect = layersPanelBody.getBoundingClientRect();
+    const edge = 36;
+    if (event.clientY < rect.top + edge) {
+      dragAutoScrollVelocity = -Math.max(2, Math.round(((rect.top + edge - event.clientY) / edge) * 12));
+    } else if (event.clientY > rect.bottom - edge) {
+      dragAutoScrollVelocity = Math.max(2, Math.round(((event.clientY - (rect.bottom - edge)) / edge) * 12));
+    } else {
+      dragAutoScrollVelocity = 0;
+    }
+    if (dragAutoScrollVelocity !== 0 && !dragAutoScrollRaf) {
+      dragAutoScrollRaf = window.requestAnimationFrame(runDragAutoScroll);
+    } else if (dragAutoScrollVelocity === 0) {
+      stopDragAutoScroll();
+    }
+  }
+}
+
+function finishPointerDrag(cancelled) {
+  if (!pointerDrag) return;
+  const drag = pointerDrag;
+  pointerDrag = null;
+  stopDragAutoScroll();
+  window.removeEventListener("pointermove", handlePointerDragMove);
+  window.removeEventListener("pointerup", handlePointerDragUp);
+  window.removeEventListener("pointercancel", handlePointerDragCancel);
+  clearDropIndicators();
+
+  if (drag.active && !cancelled && drag.targetDisp >= 0) {
+    if (reorderLayerByDisplayPos(drag.fromDisp, drag.targetDisp, drag.place)) {
+      syncVideoPlaybackState();
+      updateLayersUi();
+      scheduleRender();
+    }
+  } else if (!drag.moved && !cancelled) {
+    selectLayer(drag.layerIndex);
+  }
+}
+
+function handlePointerDragUp() {
+  finishPointerDrag(false);
+}
+
+function handlePointerDragCancel() {
+  finishPointerDrag(true);
+}
+
+function scrollSelectedLayerIntoView() {
+  if (selectedLayerIndex < 0) return;
+  const row = layersList.querySelector(`.layer-row[data-index="${selectedLayerIndex}"]`);
+  if (row) row.scrollIntoView({ block: "nearest" });
+}
+
+function moveSelectedLayer(delta, toExtreme = false) {
+  if (selectedLayerIndex < 0 || layers.length < 2) return;
+  const targetIndex = toExtreme
+    ? delta > 0
+      ? layers.length - 1
+      : 0
+    : Math.max(0, Math.min(layers.length - 1, selectedLayerIndex + delta));
+  if (targetIndex === selectedLayerIndex) return;
+  reorderLayers(selectedLayerIndex, targetIndex);
+  syncVideoPlaybackState();
+  updateLayersUi();
+  scrollSelectedLayerIntoView();
+  scheduleRender();
 }
 
 function removeLayer(index) {
@@ -1308,44 +1495,51 @@ function removeLayer(index) {
 
 function updateLayersUi() {
   layersList.innerHTML = "";
+  if (layersPanelTitle) {
+    layersPanelTitle.textContent = layers.length ? `layers · ${layers.length}` : "layers";
+  }
+  if (layersPanelFooter) {
+    layersPanelFooter.hidden = layers.length < 2;
+  }
+  if (sortLayersBtn) sortLayersBtn.disabled = layers.length < 2;
+  if (reverseLayersBtn) reverseLayersBtn.disabled = layers.length < 2;
+
   const displayLayers = layers.map((layer, index) => ({ layer, index })).reverse();
-  displayLayers.forEach(({ layer, index }) => {
+  const topVisible = getTopVisibleLayer();
+
+  displayLayers.forEach(({ layer, index }, dispIndex) => {
     const li = document.createElement("li");
     li.className = "layer-row";
     if (index === selectedLayerIndex) li.classList.add("is-selected");
-    li.draggable = true;
+    if (!layer.visible) li.classList.add("is-hidden-layer");
     li.dataset.index = String(index);
+    li.dataset.disp = String(dispIndex);
 
-    li.addEventListener("dragstart", (event) => {
-      dragIndex = index;
-      li.classList.add("is-dragging");
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData("text/plain", String(index));
-    });
-    li.addEventListener("dragover", (event) => {
+    li.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      if (event.target.closest("button")) return;
       event.preventDefault();
-      li.classList.add("is-drop-target");
-      event.dataTransfer.dropEffect = "move";
+      pointerDrag = {
+        layerIndex: index,
+        fromDisp: dispIndex,
+        targetDisp: -1,
+        place: "before",
+        startY: event.clientY,
+        lastClientY: event.clientY,
+        active: false,
+        moved: false,
+        rowEl: li,
+      };
+      window.addEventListener("pointermove", handlePointerDragMove);
+      window.addEventListener("pointerup", handlePointerDragUp);
+      window.addEventListener("pointercancel", handlePointerDragCancel);
     });
-    li.addEventListener("dragleave", () => {
-      li.classList.remove("is-drop-target");
-    });
-    li.addEventListener("drop", (event) => {
-      event.preventDefault();
-      li.classList.remove("is-drop-target");
-      const dropIndex = Number(li.dataset.index);
-      reorderLayers(dragIndex, dropIndex);
-      dragIndex = -1;
-      syncVideoPlaybackState();
-      updateLayersUi();
-      scheduleRender();
-    });
-    li.addEventListener("dragend", () => {
-      dragIndex = -1;
-      document.querySelectorAll(".layer-row").forEach((row) => {
-        row.classList.remove("is-dragging", "is-drop-target");
-      });
-    });
+
+    const thumb = document.createElement("img");
+    thumb.className = "layer-thumb";
+    thumb.alt = "";
+    thumb.decoding = "async";
+    if (layer.thumbUrl) thumb.src = layer.thumbUrl;
 
     const meta = document.createElement("div");
     meta.className = "layer-meta";
@@ -1358,7 +1552,6 @@ function updateLayersUi() {
     infoEl.className = "layer-info";
     const posLabel = index === layers.length - 1 ? "top" : index === 0 ? "bottom" : "middle";
     if (layer.type === "video") {
-      const topVisible = getTopVisibleLayer();
       if (layer === topVisible) {
         infoEl.textContent = `${posLabel} · video · ${videoUserPaused ? "paused" : "live"}`;
         if (!videoUserPaused) infoEl.classList.add("layer-live-dot");
@@ -1380,17 +1573,14 @@ function updateLayersUi() {
       meta.append(badge);
     }
 
-    meta.addEventListener("click", () => {
-      selectLayer(index);
-    });
-
     const actions = document.createElement("div");
     actions.className = "layer-actions";
 
     const visBtn = document.createElement("button");
     visBtn.type = "button";
     visBtn.className = "toggle-visibility";
-    visBtn.textContent = layer.visible ? "visible" : "hidden";
+    visBtn.textContent = layer.visible ? "vis" : "off";
+    visBtn.title = layer.visible ? "hide layer" : "show layer";
     visBtn.onclick = () => {
       layer.visible = !layer.visible;
       syncVideoPlaybackState();
@@ -1409,7 +1599,7 @@ function updateLayersUi() {
     };
 
     actions.append(visBtn, removeBtn);
-    li.append(meta, actions);
+    li.append(thumb, meta, actions);
     layersList.append(li);
   });
 }
@@ -1431,6 +1621,7 @@ async function handleFiles(files) {
           fileName: file.name,
           order: parseSlideOrder(file.name),
           image: video,
+          thumbUrl: createLayerThumbnail(video),
           objectUrl,
           needsUpload: true,
           visible: true,
@@ -1438,10 +1629,13 @@ async function handleFiles(files) {
         };
         video.addEventListener("seeked", () => {
           layer.needsUpload = true;
+          if (!isRenderingSequence && video.readyState >= 2) {
+            layer.thumbUrl = createLayerThumbnail(video);
+          }
           if (!isScrubbingVideo && getTransportTargetLayer() === layer) {
             syncVideoScrubberValues(layer);
           }
-          if (layer !== getTopVisibleLayer()) {
+          if (layer !== getTopVisibleLayer() && !isRenderingSequence) {
             updateLayersUi();
           }
           scheduleRender();
@@ -1456,6 +1650,7 @@ async function handleFiles(files) {
           fileName: file.name,
           order: parseSlideOrder(file.name),
           image,
+          thumbUrl: createLayerThumbnail(image),
           objectUrl: null,
           needsUpload: true,
           visible: true,
@@ -1467,9 +1662,7 @@ async function handleFiles(files) {
     }
   }
   if (!added.length) return;
-  layers = [...layers, ...added].sort(
-    (a, b) => a.order - b.order || a.fileName.localeCompare(b.fileName, "en")
-  );
+  layers = [...layers, ...added].sort(compareLayersByName);
   syncVideoPlaybackState();
   updateLayersUi();
   render();
@@ -1611,6 +1804,11 @@ window.addEventListener("keydown", (event) => {
     deselectLayer();
     return;
   }
+  if (event.altKey && selectedLayerIndex >= 0 && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+    event.preventDefault();
+    moveSelectedLayer(event.key === "ArrowUp" ? 1 : -1, event.shiftKey);
+    return;
+  }
   if (event.code === "Space") {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON") return;
@@ -1623,6 +1821,37 @@ window.addEventListener("keydown", (event) => {
     }
   }
 });
+
+if (sortLayersBtn) {
+  sortLayersBtn.onclick = () => {
+    if (layers.length < 2) return;
+    const selectedLayer = selectedLayerIndex >= 0 ? layers[selectedLayerIndex] : null;
+    layers = [...layers].sort(compareLayersByName);
+    selectedLayerIndex = selectedLayer ? layers.indexOf(selectedLayer) : -1;
+    syncVideoPlaybackState();
+    updateLayersUi();
+    scheduleRender();
+  };
+}
+
+if (reverseLayersBtn) {
+  reverseLayersBtn.onclick = () => {
+    if (layers.length < 2) return;
+    const selectedLayer = selectedLayerIndex >= 0 ? layers[selectedLayerIndex] : null;
+    layers = [...layers].reverse();
+    selectedLayerIndex = selectedLayer ? layers.indexOf(selectedLayer) : -1;
+    syncVideoPlaybackState();
+    updateLayersUi();
+    scheduleRender();
+  };
+}
+
+if (toggleLayersPanelBtn && layersPanel) {
+  toggleLayersPanelBtn.onclick = () => {
+    const collapsed = layersPanel.classList.toggle("is-collapsed");
+    toggleLayersPanelBtn.textContent = collapsed ? "›" : "‹";
+  };
+}
 
 if (videoPlayPauseBtn) {
   videoPlayPauseBtn.onclick = () => {
@@ -1779,5 +2008,6 @@ if (!localStorage.getItem(PRESETS_STORAGE_KEY)) {
 }
 refreshPresetSelect(DEFAULT_PRESET_NAME);
 updateSettingsContextUi();
+updateLayersUi();
 updateCanvasSizeLabel();
 render();

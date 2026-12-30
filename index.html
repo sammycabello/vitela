@@ -8,10 +8,27 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="./styles.css" />
-    <link rel="shortcut icon" href="favicon.ico" type="image/x-icon">
+    <link rel="icon" href="./ico.png" type="image/png" />
   </head>
   <body class="app">
     <div class="app-main">
+      <aside class="layers-panel" id="layersPanel" aria-label="layers">
+        <div class="layers-panel-header">
+          <span class="layers-panel-title" id="layersPanelTitle">layers</span>
+          <div class="layers-panel-actions">
+            <button type="button" id="sortLayersBtn" class="btn btn-ghost btn-compact layers-head-btn" title="sort by name">sort</button>
+            <button type="button" id="reverseLayersBtn" class="btn btn-ghost btn-compact layers-head-btn" title="reverse stack order">rev</button>
+            <button type="button" id="toggleLayersPanelBtn" class="btn btn-ghost btn-compact layers-collapse-btn" title="toggle layers panel" aria-label="toggle layers panel">‹</button>
+          </div>
+        </div>
+        <div class="layers-panel-body" id="layersPanelBody">
+          <ul id="layersList" class="layers-list"></ul>
+        </div>
+        <div class="layers-panel-footer" id="layersPanelFooter" hidden>
+          <span>drag · alt+↑↓ move</span>
+        </div>
+      </aside>
+
       <div class="canvas-container" id="canvasDropZone">
         <div class="canvas-stage">
           <canvas id="previewCanvas" class="preview-canvas" width="1920" height="1080"></canvas>
@@ -129,13 +146,6 @@
                 <input id="stackRotationZoomNum" type="number" class="gui-num" min="0" max="0.03" step="0.0005" value="0.0055" />
               </div>
             </label>
-          </div>
-        </section>
-
-        <section class="glyph-collection">
-          <div class="glyph-collection-label">layers</div>
-          <div class="glyph-grid layers-scroll">
-            <ul id="layersList" class="layers-list layers-list--embedded"></ul>
           </div>
         </section>
 

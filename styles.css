@@ -9,6 +9,7 @@
   --accent: #c0c0c0;
   --accent-dim: rgba(192, 192, 192, 0.28);
   --render: #6abf6a;
+  --layers-width: min(244px, 30vw);
   --gui-width: min(300px, 40vw);
   --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 }
@@ -315,27 +316,109 @@ body.app {
   font-variant-numeric: tabular-nums;
 }
 
-.glyph-grid {
-  display: block;
-  max-height: 160px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 0;
-  margin: 0;
-  background: transparent;
-  border-radius: 0;
-  border: none;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+.layers-panel {
+  width: var(--layers-width);
+  flex-shrink: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+  min-width: 0;
+  transition: width 0.14s ease;
 }
 
-.glyph-grid::-webkit-scrollbar {
+.layers-panel.is-collapsed {
+  width: 32px;
+}
+
+.layers-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 10px 10px 12px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.layers-panel.is-collapsed .layers-panel-header {
+  flex-direction: column;
+  padding: 10px 4px;
+  border-bottom: none;
+  gap: 10px;
+}
+
+.layers-panel-title {
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.layers-panel.is-collapsed .layers-panel-title {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
+.layers-panel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.layers-panel.is-collapsed .layers-head-btn {
+  display: none;
+}
+
+.layers-head-btn {
+  padding: 3px 6px;
+  font-size: 9px;
+}
+
+.layers-collapse-btn {
+  padding: 2px 6px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.layers-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 8px;
+}
+
+.layers-panel.is-collapsed .layers-panel-body,
+.layers-panel.is-collapsed .layers-panel-footer {
+  display: none;
+}
+
+.layers-panel-body::-webkit-scrollbar {
   width: 4px;
 }
 
-.glyph-grid::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
+.layers-panel-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
   border-radius: 2px;
+}
+
+.layers-panel-footer {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 9px;
+  color: var(--text-dim);
+  letter-spacing: 0.03em;
+}
+
+.layers-panel-footer[hidden] {
+  display: none;
 }
 
 .layers-list {
@@ -346,22 +429,24 @@ body.app {
   flex-direction: column;
 }
 
-.layers-list--embedded {
-  gap: 0;
+.layers-list.is-reordering {
+  cursor: grabbing;
 }
 
 .layer-row {
+  position: relative;
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 34px 1fr auto;
   align-items: center;
   gap: 8px;
-  padding: 8px 0;
+  padding: 7px 4px;
   background: transparent;
   border: none;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
   cursor: grab;
   user-select: none;
+  touch-action: none;
 }
 
 .layer-row:last-child {
@@ -369,24 +454,58 @@ body.app {
 }
 
 .layer-row:hover {
-  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .layer-row.is-dragging {
-  opacity: 0.45;
+  opacity: 0.35;
   cursor: grabbing;
 }
 
-.layer-row.is-drop-target {
-  box-shadow: inset 0 -1px 0 var(--accent-dim);
+.layer-row.is-drop-before::before,
+.layer-row.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--render);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.layer-row.is-drop-before::before {
+  top: -1px;
+}
+
+.layer-row.is-drop-after::after {
+  bottom: -1px;
 }
 
 .layer-row.is-selected {
   box-shadow: inset 2px 0 0 var(--accent);
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .layer-row.is-selected .layer-name {
   color: var(--text);
+}
+
+.layer-row.is-hidden-layer .layer-thumb,
+.layer-row.is-hidden-layer .layer-name {
+  opacity: 0.42;
+}
+
+.layer-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 1px;
+  object-fit: cover;
+  background: #141414;
+  border: 1px solid var(--line-strong);
+  display: block;
+  pointer-events: none;
+  flex-shrink: 0;
 }
 
 .layer-override-badge {
@@ -703,9 +822,31 @@ body.app {
     flex-direction: column;
   }
 
+  .layers-panel {
+    width: 100%;
+    height: min(26vh, 210px);
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .layers-panel.is-collapsed {
+    width: 100%;
+    height: 34px;
+  }
+
+  .layers-panel.is-collapsed .layers-panel-header {
+    flex-direction: row;
+    padding: 6px 12px;
+  }
+
+  .layers-panel.is-collapsed .layers-panel-title {
+    writing-mode: horizontal-tb;
+    transform: none;
+  }
+
   .gui-container {
     width: 100%;
-    height: min(42vh, 320px);
+    height: min(36vh, 300px);
     border-left: none;
     border-top: 1px solid var(--line);
   }
